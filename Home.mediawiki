@@ -1,0 +1,536 @@
+{{DISPLAYTITLE:SLURM Operations}}
+
+__TOC__
+
+== Drain a node ==
+<pre>
+scontrol update nodename=nid00008 state=drain reason="Job in CG"
+</pre>
+
+== Resume a node ==
+<pre>
+scontrol update nodename=nid00008 state=resume
+</pre>
+
+== Fix a node stuck in state CG ==
+<pre>
+scontrol update nodename=nid00008 state=drain reason="Job in CG"
+scontrol update nodename=nid00008 state=down reason="Job in CG"
+</pre>
+
+<pre>
+xtnid2str 8
+xtbootsys --reboot c0-xxxxxx
+</pre>
+
+<pre>
+scontrol update nodename=nid00008 state=resume
+</pre>
+
+== Increase a User's CPU limit ==
+
+The objective here is to get user edbroth99 to be able to occupy up to 25 compute nodes fully so he may meet an upcoming publishing deadline.  All of the user's computation tends to happen in the l_long partition.  From the output below, we see that the default per-user node limit for the QOS ll (which at our site we associate only with the l_long partition) is 15 nodes. 
+
+<pre>
+sdb:~ # sacctmgr
+sacctmgr: show qos format="name,grptres,maxwall%20,maxtrespu%45"
+      Name       GrpTRES              MaxWall                                     MaxTRESPU
+---------- ------------- -------------------- ---------------------------------------------
+    normal                                                                          cpu=480
+  scustom1       cpu=864
+  scustom2       cpu=576
+  scustom3
+  lcustom3        node=8         180-00:00:00                                        node=8
+  lcustom2       node=40           7-00:00:00                                       node=40
+  lcustom1       node=25         211-00:00:00
+        ss       cpu=288                              cpu=48,gres/craynetwork=4,mem=128400M
+        sl       cpu=912                                                 cpu=96,mem=256800M
+        sd        cpu=96                                                 cpu=48,mem=128400M
+        ls        node=6             08:00:00                                        node=2
+        ll      node=125           7-00:00:00                                       node=15
+        ad        node=4                                                 mem=513600M,node=4
+        se        cpu=96                                                             cpu=24
+        ex       cpu=192                                                 cpu=96,mem=256800M
+ guest_qos                                                                  cpu=48,mem=250M
+</pre>
+
+We also see from the above that we could potentially make use of the QOS lcustom2 to allow our user to occupy more nodes.  Let's first see who is currently benefitting from the lcustom2 QOS:
+
+<pre>
+sacctmgr: show assoc where qos=lcustom2 format="user,grptres%30,qos%40,defaultqos"
+      User                        GrpTRES                                      QOS   Def QOS
+---------- ------------------------------ ---------------------------------------- ---------
+ fachaud74       bb/datawarp=500G,cpu=720            ad,ex,lcustom2,ll,ls,sd,sl,ss
+ nodawas45                       cpu=1920                  ex,lcustom2,ls,sd,sl,ss
+                                                                          lcustom2  lcustom2
+</pre>
+
+Now, let's see what kind of limits apply to our user before we make any changes:
+
+<pre>
+sacctmgr: show assoc where user=edbroth99 format="user,grptres%30,qos%40,defaultqos"
+      User                        GrpTRES                                      QOS   Def QOS
+---------- ------------------------------ ---------------------------------------- ---------
+ edbroth99       bb/datawarp=500G,cpu=720                        ex,ll,ls,sd,sl,ss
+</pre>
+
+So one thing we must do first is to raise the user's aggregate system-wide CPU limit:
+
+<pre>
+sacctmgr: modify user where user=edbroth99 set GrpTRES=bb/datawarp=500G,cpu=1200
+ Modified user associations...
+  C = raad2      A = default              U = edbroth99
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+</pre>
+
+Let's confirm the change went through:
+
+<pre>
+sacctmgr: show assoc where user=edbroth99 format="user,grptres%30,qos%40,defaultqos"
+      User                        GrpTRES                                      QOS   Def QOS
+---------- ------------------------------ ---------------------------------------- ---------
+ edbroth99      bb/datawarp=500G,cpu=1200                        ex,ll,ls,sd,sl,ss
+</pre>
+
+Let's now add the QOS lcustom2 to our user's list of allowed QOS'es:
+
+<pre>
+sacctmgr: modify user where user=edbroth99 set qos+=lcustom2
+ Modified user associations...
+  C = raad2      A = default              U = edbroth99
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+</pre>
+
+Let's confirm the change:
+
+<pre>
+sacctmgr: show assoc where user=edbroth99 format="user,grptres%30,qos%40,defaultqos"
+      User                        GrpTRES                                      QOS   Def QOS
+---------- ------------------------------ ---------------------------------------- ---------
+ edbroth99      bb/datawarp=500G,cpu=1200               ex,lcustom2,ll,ls,sd,sl,ss
+sacctmgr: exit
+sdb:~ #
+</pre>
+
+At this point, the user should be able to make use of both the ll and lcustom2 QOS'es to occupy up to 25 compute nodes.
+
+=== Example of message sent to the user ===
+
+Dear Dr Brothers,
+ 
+I’ve increased your overall (i.e. system-wide) aggregate cpu limit from 360 cpus to 600 cpus.  Looking at it another way, whereas you could previously occupy 15 nodes fully, you can now occupy 25 nodes fully.
+ 
+Having said that, you need to do the following to make use of your increased limit…
+ 
+# Continue submitting jobs as usual to the l_long partition using the following combination of SLURM directives:
+#;<code>#SBATCH -p l_long</code>
+#;<code>#SBATCH --qos=ll</code>
+# To occupy additional nodes in the l_long partition, please use the following combination of SLURM directives in your jobs files:
+#;<code>#SBATCH -p l_long</code>
+#;<code>#SBATCH --qos=lcustom2</code>
+ 
+So, in the end, you’ll have 15 nodes occupied by jobs using directives from bullet (1) and 10 additional nodes occupied by jobs using directives from bullet (2).  Let me know if you have questions or run into problems submitting jobs in accordance with the above.  And when you are done with your urgent batch of jobs, please email and let me know so I can revert you to the earlier default limits.
+ 
+Thank you.
+
+Faisal
+
+=== Reversing the changes ===
+
+# Check existing limits and QOS memberships
+# Remove <code>lcustom2</code> from the list of allowed QOS'es for this user
+# Revert this user's global aggregate CPU limit to the old value (i.e. 720, the equivalent of 15 nodes: 15 nodes X 24 cores per node X 2 threads per core = 720 threads)
+# Check again to verify the changes were applied
+
+<pre>
+sdb:~ # sacctmgr
+sacctmgr: show assoc where user=edbroth99 format="user,grptres%30,qos%40,defaultqos"
+      User                        GrpTRES                                      QOS   Def QOS
+---------- ------------------------------ ---------------------------------------- ---------
+ edbroth99      bb/datawarp=500G,cpu=1200               ex,lcustom2,ll,ls,sd,sl,ss
+sacctmgr: modify user where user=edbroth99 set qos-=lcustom2
+ Modified user associations...
+  C = raad2      A = default              U = edbroth99
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+sacctmgr: modify user where user=edbroth99 set GrpTRES=bb/datawarp=500G,cpu=720
+ Modified user associations...
+  C = raad2      A = default              U = edbroth99
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+sacctmgr: show assoc where user=edbroth99 format="user,grptres%30,qos%40,defaultqos"
+      User                        GrpTRES                                      QOS   Def QOS
+---------- ------------------------------ ---------------------------------------- ---------
+ edbroth99       bb/datawarp=500G,cpu=720                        ex,ll,ls,sd,sl,ss
+sacctmgr: exit
+sdb:~ #
+</pre>
+
+== Create a reservation ==
+
+Below example is done for reservation name = INC0619612, where users=momadje14,macarig41 AND exclusive access nodes in reservation are 8.
+
+Step 1 -- Create account
+<pre>
+add account INC0619612 clusters=raad2 Description="Account created to create new association for users using reservation INC0619612" QOS=lcustom1 DefaultQOS=lcustom1
+</pre>
+
+Step 2 -- Create Associations for each user in reservation
+<pre>
+add user momadje14 account+=INC0619612 GrpTRES=node=8
+add user macarig41 account+=INC0619612 GrpTRES=node=8
+add user fachaud74 account+=INC0619612 GrpTRES=node=8
+add user muarif092 account+=INC0619612 GrpTRES=node=8
+</pre>
+Step 3 -- Create reservation
+<pre>
+raad2-services:~ # scontrol create reservation starttime=2018-03-25T08:00:00 endtime=2018-04-29T08:00:00 user=momadje14,macarig41,muarif092,fachaud74 Account=inc0619612 Partition=l_long NodeCnt=8 ReservationName=INC0619612_1
+</pre>
+Step 4 -- Modify QOS to accept jobs only with reservation
+<pre>
+sacctmgr: modify qos where qos=lcustom1 set Flags=RequiresReservation
+</pre>
+Step 5 -- Amend limits for QOS assigned and GrpTRES for user
+<pre>
+sacctmgr -i modify qos where qos=lcustom1 set GrpTRES=node=8
+</pre>
+
+The commands below may be scheduled to run at midnight on the day the reservation starts.
+
+Step 6 -- Decrease GrpTRES for ll QOS by node=8
+<pre>
+/lustre/sw/xc40ac/slurm/17115/bin/sacctmgr -i modify qos where qos=ll set GrpTRES=node=102
+</pre>
+Step 7 -- Decrease the reservation users' system-wide limits in the common pool
+<pre>
+/lustre/sw/xc40ac/slurm/17115/bin/sacctmgr -i modify user momadje14 where account=default set GrpTRES=cpu=144
+/lustre/sw/xc40ac/slurm/17115/bin/sacctmgr -i modify user macarig41 where account=default set GrpTRES=cpu=144
+</pre>
+
+Create a text file (/root/scheduled_slurm_mods/make_change_inc0619612.sh) and copy the previous three commands into it.
+<pre>
+/lustre/sw/xc40ac/slurm/17115/bin/sacctmgr -i modify qos where qos=ll set GrpTRES=node=102
+/lustre/sw/xc40ac/slurm/17115/bin/sacctmgr -i modify user momadje14 where account=default set GrpTRES=cpu=144
+/lustre/sw/xc40ac/slurm/17115/bin/sacctmgr -i modify user macarig41 where account=default set GrpTRES=cpu=144
+</pre>
+Step 8 -- Schedule these changes to be applied at 00:01:00 on the reservation start day with the `at` command.
+<pre>
+aide:~ # at -m 00:01 AM 03/25/2018 < /root/scheduled_slurm_mods/make_change_inc0619612.sh
+</pre>
+Step 9 -- Schedule a reversal of these changes for 00:01:00 on the day after the reservation ends with the `at` command.
+<pre>
+aide:~ # at -m 00:01 AM 04/30/2018 < /root/scheduled_slurm_mods/reverse_change_inc0619612.sh
+</pre>
+The contents of the reverse_change_inc0619612.sh file should of course restore the original limits, reversing the three changes we applied earlier.
+
+In order to submit jobs to this reservation, the user must include these slurm directives (among others) in her job files:
+<pre>
+#SBATCH --account=INC0619612
+#SBATCH --reservation=INC0619612_1
+#SBATCH --partition=l_long
+#SBATCH --qos=lcustom1
+</pre>
+
+== Generate a usage report for jobs run in a reservation ==
+
+On the "aide" service node, the following commands can be used to get a daily usage report for this reservation.
+
+==Tracking reservation usage in graphical mode==
+
+Login to tableau desktop and create a new worksheet
+
+== Fetch usage details for a job already finished ==
+
+If the job ID is not known, but the approximate time when the job was run is known, get a listing of jobs that were run around that time:
+
+<pre>
+otbouha20@raad2a:~> sacct -S 2022-03-02 -E 2022-03-03
+       JobID    JobName  Partition    Account  AllocCPUS      State ExitCode
+------------ ---------- ---------- ---------- ---------- ---------- --------
+ .
+ .
+ .
+10111663       simul_59     s_long    default          4     FAILED      8:0
+10111663.ba+      batch               default          4     FAILED      8:0
+10111663.ex+     extern               default          4  COMPLETED      0:0
+10111663.0         Gate               default          1     FAILED      8:0
+ .
+ .
+ .
+</pre>
+
+If that helps narrow down a job ID, use that ID to query for details as follows:
+<pre>
+otbouha20@raad2a:~> sacct -j 10111663 --format=JobID%15,Jobname,state,time,start,end,nnodes,ncpus,workdir%70
+          JobID    JobName      State  Timelimit               Start                 End   NNodes      NCPUS                                                WorkDir
+--------------- ---------- ---------- ---------- ------------------- ------------------- -------- ----------  -----------------------------------------------------
+10111663          simul_59     FAILED 2-00:00:00 2022-03-02T00:56:29 2022-03-02T00:56:35        1          4  /lustre/home/otbouha20/PET/Crystal/crystal_study/Maya_files/LSO
+10111663.batch       batch     FAILED            2022-03-02T00:56:29 2022-03-02T00:56:35        1          4                                                             
+10111663.extern     extern  COMPLETED            2022-03-02T00:56:29 2022-03-02T00:56:36        1          4                                                             
+10111663.0            Gate     FAILED            2022-03-02T00:56:29 2022-03-02T00:56:35        1          1                                                             
+otbouha20@raad2a:~>
+</pre>
+
+Further investigation can now be done by examining files in the job work directory.
+
+== Delete a reservation ==
+
+== SLURM on the gfx cluster ==
+
+===View QOS configuration===
+
+<pre>
+[root@raad2-cims ~]# sacctmgr show qos format="name%10,flags%15,maxwall%15,maxtrespu%35,mintres%35"
+      Name           Flags         MaxWall                           MaxTRESPU                             MinTRES
+---------- --------------- --------------- ----------------------------------- -----------------------------------
+    normal     DenyOnLimit      3-00:00:00   cpu=36,gres/gpu:v100=2,gres/gpu=2   cpu=18,gres/gpu:v100=1,gres/gpu=1
+   express     DenyOnLimit      1-00:00:00   cpu=54,gres/gpu:v100=3,gres/gpu=3   cpu=18,gres/gpu:v100=1,gres/gpu=1
+[root@raad2-cims ~]#
+
+</pre>
+
+The maximum number of GPUs usable from the "normal" QOS is 2, even if the MaxTRES parameter in the user association is set to allow 3 GPUs (as you see below).  This is because limits applied at the QOS level override those applied at the user association level.  A user who has access to the "express" QOS can get around this because that QOS allows up to 3 GPUs.
+
+===View user associations===
+
+<pre>
+[root@raad2-cims ~]# sacctmgr show assoc where format="user,grptres%30,maxtres%40,qos,defaultqos"
+      User                        GrpTRES                                  MaxTRES                  QOS   Def QOS
+---------- ------------------------------ ---------------------------------------- -------------------- ---------
+                                                                                                 normal
+      root                                                                                       normal
+                                                                                                 normal    normal
+ aalmoha33              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ abal-wa20              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ abalmoh15              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ abhayaj87              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ abhendy20              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ abtakid91              cpu=54,gres/gpu=3                   cpu=54,gres/gpu:v100=3               normal    normal
+ ahayesh85              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ ahelzat96              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ aierbad27              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ alal-ma90              cpu=54,gres/gpu=3                   cpu=54,gres/gpu:v100=3               normal    normal
+ alkachm16              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ alrazza95              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ alsheha47              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ ammoham44              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ ammoham51              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ amtag0013              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ amzaina65              cpu=54,gres/gpu=3                   cpu=54,gres/gpu:v100=3               normal    normal
+ asislam25              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ ayal-ka23              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3       express,normal    normal
+ buayyil60              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+ .
+ .
+ .
+</pre>
+
+===Add a user to the express QOS===
+
+<pre>
+sacctmgr: show assoc where user=fachaud74 format="user,grptres%30,maxtres%40,qos,defaultqos"
+      User                        GrpTRES                                  MaxTRES                  QOS   Def QOS
+---------- ------------------------------ ---------------------------------------- -------------------- ---------
+ fachaud74              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3               normal    normal
+sacctmgr: modify user where user="fachaud74" set qos+=express
+ Modified user associations...
+  C = raad2_gfx  A = default              U = fachaud74
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+sacctmgr: show assoc where user=fachaud74 format="user,grptres%30,maxtres%40,qos,defaultqos"
+      User                        GrpTRES                                  MaxTRES                  QOS   Def QOS
+---------- ------------------------------ ---------------------------------------- -------------------- ---------
+ fachaud74              cpu=54,gres/gpu=3        cpu=54,gres/gpu:v100=3,gres/gpu=3       express,normal    normal
+sacctmgr:
+</pre>
+
+After this, user fachaud74 should be able to use up to 3 GPUs provided he includes the directive "#SBATCH --qos=express" in his jobs.
+
+===Create reservation for admin needs===
+
+<pre>
+sacctmgr: show qos format="name%10,flags%15,maxwall%15,maxtrespu%35,mintres%35"
+      Name           Flags         MaxWall                           MaxTRESPU                             MinTRES
+---------- --------------- --------------- ----------------------------------- -----------------------------------
+    normal     DenyOnLimit      3-00:00:00   cpu=36,gres/gpu:v100=2,gres/gpu=2   cpu=18,gres/gpu:v100=1,gres/gpu=1
+   express     DenyOnLimit      1-00:00:00   cpu=54,gres/gpu:v100=3,gres/gpu=3   cpu=18,gres/gpu:v100=1,gres/gpu=1
+sacctmgr: add qos admin
+ Adding QOS(s)
+  admin
+ Settings
+  Description    = admin
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+sacctmgr: show qos format="name%10,flags%15,maxwall%15,maxtrespu%35,mintres%35"
+      Name           Flags         MaxWall                           MaxTRESPU                             MinTRES
+---------- --------------- --------------- ----------------------------------- -----------------------------------
+    normal     DenyOnLimit      3-00:00:00   cpu=36,gres/gpu:v100=2,gres/gpu=2   cpu=18,gres/gpu:v100=1,gres/gpu=1
+   express     DenyOnLimit      1-00:00:00   cpu=54,gres/gpu:v100=3,gres/gpu=3   cpu=18,gres/gpu:v100=1,gres/gpu=1
+     admin
+sacctmgr: modify qos admin set Flags=DenyOnLimit
+ Modified qos...
+  admin
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+sacctmgr: modify qos admin set MaxWall=7-00:00:00
+ Modified qos...
+  admin
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+sacctmgr: modify qos admin set MaxTRESPU=cpu=144,gres/gpu:v100=8,gres/gpu=8
+ Modified qos...
+  admin
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+sacctmgr: modify qos admin set MinTRES=cpu=18,gres/gpu:v100=1,gres/gpu=1
+ Modified qos...
+  admin
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+sacctmgr: show qos format="name%10,flags%15,maxwall%15,maxtrespu%35,mintres%35"
+      Name           Flags         MaxWall                           MaxTRESPU                             MinTRES
+---------- --------------- --------------- ----------------------------------- -----------------------------------
+    normal     DenyOnLimit      3-00:00:00   cpu=36,gres/gpu:v100=2,gres/gpu=2   cpu=18,gres/gpu:v100=1,gres/gpu=1
+   express     DenyOnLimit      1-00:00:00   cpu=54,gres/gpu:v100=3,gres/gpu=3   cpu=18,gres/gpu:v100=1,gres/gpu=1
+     admin     DenyOnLimit      7-00:00:00  cpu=144,gres/gpu:v100=8,gres/gpu=8   cpu=18,gres/gpu:v100=1,gres/gpu=1
+sacctmgr: add account adminacct clusters=raad2_gfx Description="To be used to create reservations for administrative needs" qos=admin defaultqos=admin
+ Adding Account(s)
+  adminacct
+ Settings
+  Description     = to be used to create reservations for administrative needs
+  Organization    = Parent/Account Name
+ Associations
+  A = adminacct  C = raad2_gfx
+ Settings
+  Parent        = root
+  QOS           = admin
+  DefQOS        = admin
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+sacctmgr: add user fachaud74 account+=adminacct
+ Associations =
+  U = fachaud74 A = adminacct  C = raad2_gfx
+ Non Default Settings
+Would you like to commit changes? (You have 30 seconds to decide)
+(N/y): y
+sacctmgr: show assoc where user=fachaud74
+   Cluster    Account       User  Partition     Share   Priority GrpJobs       GrpTRES GrpSubmit     GrpWall   GrpTRESMins MaxJobs       MaxTRES MaxTRESPerNode MaxSubmit     MaxWall   MaxTRESMins                  QOS   Def QOS GrpTRESRunMin
+---------- ---------- ---------- ---------- --------- ---------- ------- ------------- --------- ----------- ------------- ------- ------------- -------------- --------- ----------- ------------- -------------------- --------- -------------
+ raad2_gfx  adminacct  fachaud74                    1                                                                                                                                                              admin     admin
+ raad2_gfx    default  fachaud74                    1                    cpu=54,gres/+                                             cpu=54,gres/+                                                          express,normal    normal
+sacctmgr:  quit
+[root@raad2-cims ~]# squeue -o "%.12i %.9u %.10P %.10q %.14j %.3t %22r %.11L %.5D %.4C %.16J %N"
+       JOBID      USER  PARTITION        QOS           NAME  ST REASON                   TIME_LEFT NODES CPUS THREADS_PER_CORE NODELIST
+       18599 weahmed28        gpu     normal   slurm-md.job   R None                    1-19:00:35     1   36                * gfx2
+       18627 vlfedor13        gpu     normal            sbe   R None                    1-20:37:15     1   18                * gfx1
+       18628 vlfedor13        gpu     normal            sbe   R None                    1-21:17:07     1   18                * gfx1
+[root@raad2-cims ~]# scontrol create reservation starttime=2022-04-12T10:00:00 endtime=2022-04-13T09:00:00 user=fachaud74 account=adminacct partition=gpu nodecnt=4 reservationname=IOtesting
+Reservation created: IOtesting
+[root@raad2-cims ~]# sinfo -T
+RESV_NAME     STATE           START_TIME             END_TIME     DURATION  NODELIST
+IOtesting  INACTIVE  2022-04-12T10:00:00  2022-04-13T09:00:00     23:00:00  gfx[1-4]
+[root@raad2-cims ~]#
+
+</pre>
+
+== SLURM Accounting data in RC datawarehouse ==
+
+There is a cron job running on aide server which fetches jobs history from sdb using 'sacct'. The extracted data is then cleaned and written in a database which is running on rc-dwh. We used have Tableau to explore this data, but we stopped renewing tableau license. As of now we have to rely on simple mysql commands to extract the required data from rc-dwh.
+
+===Connecting to rc-dwh===
+From aide server issue following commands. The password to connect to database is placed in KeyPass (servers -> rc-dwh -> Mysql rc-admin password is *****)
+<pre>
+aide# mysql -u rc-admin -h 192.168.45.13  -p
+</pre>
+Select the database
+<pre>
+MySQL [(none)]> use raad2_sacct;
+MySQL [raad2_sacct]> show tables;
++-----------------------+
+| Tables_in_raad2_sacct |
++-----------------------+
+| jobs_data             |
+</pre>
+
+===Understanding Table 'jobs_data'===
+Following 4 fields will be required most of the time for analytics.
+# jid -> Unique Job ID
+# user -> Unique username
+# cpu_wall -> CPU walltime utilized by job in seconds
+# sbumit -> Submission date and time of a job
+
+<pre>
++---------------+--------------+------+-----+---------+-------+
+| Field         | Type         | Null | Key | Default | Extra |
++---------------+--------------+------+-----+---------+-------+
+| jid           | int(11)      | NO   | PRI | 0       |       | Unique Job Id.
+| user          | varchar(10)  | YES  |     | NULL    |       | Username e.g. muarif092
+| uid           | smallint(5)  | YES  |     | NULL    |       | User Unix Id e.g. 6000
+| gid           | smallint(5)  | YES  |     | NULL    |       | User Group Id e.g. 6000
+| alloccpus     | smallint(5)  | YES  |     | NULL    |       | Allocated CPUs for this Job
+| allocmem      | int(11)      | YES  |     | NULL    |       | Allocated Memory for this Job
+| reqcpus       | smallint(5)  | YES  |     | NULL    |       | Requested CPUs for this Job
+| multithread   | smallint(5)  | YES  |     | NULL    |       | Was multithreading enabled or disabled? 0 or 1
+| timelimit     | int(11)      | YES  |     | NULL    |       | Timelimit in hours
+| partition     | varchar(30)  | YES  |     | NULL    |       | Partition e.g. l_long, s_long
+| qos           | varchar(12)  | YES  |     | NULL    |       | QOS e.g. ll, sl, sd
+| reservation   | varchar(30)  | YES  |     | NULL    |       | Reservation name. e.g. INC123456
+| reservationid | int(11)      | YES  |     | NULL    |       | Reservation ID. Slurm Generated Reservation ID
+| submit        | datetime     | YES  |     | NULL    |       | Date and Time when job was submitted. We mostly use this for our accounting.
+| eligible      | datetime     | YES  |     | NULL    |       | 
+| start         | datetime     | YES  |     | NULL    |       | Date and Time when job started.
+| end           | datetime     | YES  |     | NULL    |       | Date and Time when job ended.
+| elapsed       | int(11)      | YES  |     | NULL    |       | Total time elapsed for this job in seconds
+| reserved      | int(11)      | YES  |     | NULL    |       | Total reserved time for this job.
+| cpu_wall      | int(11)      | YES  |     | NULL    |       | Total CPU time utilized by this job ( In seconds). We use this for our accounting.
+| state         | varchar(24)  | YES  |     | NULL    |       | State of the job. Running/Pending etc.
+| priority      | int(11)      | YES  |     | NULL    |       | 
+| jobname       | varchar(300) | YES  |     | NULL    |       |
+| nodelist      | varchar(100) | YES  |     | NULL    |       | 
+| allocnodes    | int(11)      | YES  |     | NULL    |       |
+| reqnodes      | int(11)      | YES  |     | NULL    |       |
+| allocgres     | int(11)      | YES  |     | NULL    |       |
+| reqgres       | int(11)      | YES  |     | NULL    |       |
++---------------+--------------+------+-----+---------+-------+
+</pre>
+
+===Sample Queries===
+
+- Return number of jobs for a specific user
+<pre>
+select count(jid) from jobs_data where user="muarif092";
+</pre>
+- Return number of jobs user have submitted b/w specific dates
+<pre>
+select count(jid) from jobs_data where user="muarif092" and submit >= '2019-01-01 00:00:00' and submit < '2020-01-01 00:00:00';
+</pre>
+- Return cpu walltime in hours for a user b/w specific dates
+<pre>
+select sum(cpu_wall)/3600 from jobs_data where start >= '2017-03-04 11:25:29' and start <='2018-10-31 2:24:54' and user='alkachm16';
+</pre>
+- Select last 10 submitted job records
+<pre>
+SELECT jid,submit FROM jobs_data ORDER BY jid DESC LIMIT 10;
+</pre>
+- Count User Jobs and group by users
+<pre>
+select count(jid),user from jobs_data where submit >= '2020-01-01 00:00:00' and submit < '2020-01-02 00:00:00' GROUP BY user;
+</pre>
+- Group by walltime (in hours)
+<pre>
+select count(jid),user,sum(cpu_wall)/3600 AS walltime from jobs_data where submit >= '2019-10-25 00:00:00' and submit < '2020-10-25 00:00:00' GROUP BY user ORDER BY walltime DESC;
+</pre>
+
+===Compare accounting data from sacct vs analytics db ===
+<pre>
+sacct -S2017-03-04T15:23:12 -E2018-11-01T11:25:29 --format=CPUTimeRAW -X --user=alkachm16 > /tmp/alkachm16_jobs.log
+awk '{s+=$1} END {printf "%.0f", s}' /tmp/alkachm16_jobs.log
+
+on rc-dwh DB;
+
+select sum(cpu_wall) from jobs_data where start >= '2017-03-04 11:25:29' and start <='2018-10-31 2:24:54' and user='alkachm16';
+
+</pre>
+
